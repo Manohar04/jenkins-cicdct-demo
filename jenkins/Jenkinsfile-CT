@@ -1,20 +1,136 @@
 pipeline {
   agent any
+  options { skipDefaultCheckout(); disableConcurrentBuilds() }
   parameters {
     string(name:"DEPLOYMENT_URL", defaultValue:"http://127.0.0.1:8010")
+    string(name:"ARTIFACT_VERSION", defaultValue:"", description:"CI artifact version under test")
   }
   stages {
-    stage("Initialize Testing") { steps { powershell 'New-Item -ItemType Directory -Force reports | Out-Null' } }
-    stage("Validate Deployment") { steps { powershell '$r=Invoke-RestMethod "${params.DEPLOYMENT_URL}/health" -TimeoutSec 10; if($r.status -ne "healthy"){throw "Deployment unavailable"}' } }
-    stage("API Health Testing") { steps { powershell 'Invoke-RestMethod "${params.DEPLOYMENT_URL}/health" -TimeoutSec 10 | Out-Null; Invoke-RestMethod "${params.DEPLOYMENT_URL}/ready" -TimeoutSec 10 | Out-Null' } }
-    stage("Automated Functional Testing") { steps { powershell '$env:DEPLOYED_BASE_URL="${params.DEPLOYMENT_URL}"; & "C:/Users/manohar.yadav/AppData/Local/Programs/Python/Python312/python.exe" -m pytest tests/test_integration.py -q --junitxml=reports/functional.xml' } }
-    stage("Integration Testing") { steps { powershell '$env:DEPLOYED_BASE_URL="${params.DEPLOYMENT_URL}"; & "C:/Users/manohar.yadav/AppData/Local/Programs/Python/Python312/python.exe" -m pytest tests/test_integration.py -m integration -q --junitxml=reports/integration.xml' } }
-    stage("Contract Testing") { steps { powershell '$env:DEPLOYED_BASE_URL="${params.DEPLOYMENT_URL}"; & "C:/Users/manohar.yadav/AppData/Local/Programs/Python/Python312/python.exe" -m pytest tests/test_contract.py -q --junitxml=reports/contract.xml' } }
-    stage("Performance Testing") { steps { powershell 'if(Get-Command k6 -ErrorAction SilentlyContinue){k6 run --summary-export reports/k6-summary.json tests/k6/performance.js}else{Write-Output "k6 unavailable - stage blocked"}' } }
-    stage("Security Testing") { steps { powershell 'docker run --rm -t ghcr.io/zaproxy/zaproxy:stable zap-baseline.py -t "${params.DEPLOYMENT_URL}" -r reports/zap-baseline.html -J reports/zap-baseline.json' } }
-    stage("Test Result Consolidation") { steps { powershell '@{functional="reports/functional.xml";integration="reports/integration.xml";contract="reports/contract.xml";performance="reports/k6-summary.json";security="reports/zap-baseline.json"}|ConvertTo-Json|Set-Content reports/ct-consolidated.json' } }
-    stage("Quality Gate Evaluation") { steps { powershell '$files=@("reports/functional.xml","reports/integration.xml","reports/contract.xml"); foreach($f in $files){if(-not (Test-Path $f)){throw "Missing required report $f"}}' } }
-    stage("HTML Report Generation") { steps { powershell 'New-Item -ItemType Directory -Force reports/html | Out-Null; Copy-Item reports/zap-baseline.html reports/html/zap-baseline.html -ErrorAction SilentlyContinue; Copy-Item reports/ct-consolidated.json reports/html/ct-summary.json' } }
+    stage("01 - Initialize Testing") {
+      steps {
+        powershell '''
+          New-Item -ItemType Directory -Force reports | Out-Null
+          & "C:/Users/manohar.yadav/AppData/Local/Programs/Python/Python312/python.exe" -m venv .venv-app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ".venv-app/Scripts/python.exe" -m pip install -r app/requirements-dev.txt --disable-pip-version-check -q
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        '''
+      }
+    }
+    stage("02 - Validate Deployment") {
+      steps {
+        script { if (!params.ARTIFACT_VERSION) error("ARTIFACT_VERSION is required") }
+        withEnv(["DEPLOYMENT_URL=${params.DEPLOYMENT_URL}"]) {
+          powershell '$r=Invoke-RestMethod "$env:DEPLOYMENT_URL/health" -TimeoutSec 10; if($r.status -ne "healthy"){throw "Deployment unavailable"}'
+        }
+      }
+    }
+    stage("03 - API Health Testing") {
+      steps {
+        withEnv(["DEPLOYMENT_URL=${params.DEPLOYMENT_URL}"]) {
+          powershell 'Invoke-RestMethod "$env:DEPLOYMENT_URL/health" -TimeoutSec 10 | Out-Null; Invoke-RestMethod "$env:DEPLOYMENT_URL/ready" -TimeoutSec 10 | Out-Null'
+        }
+      }
+    }
+    stage("04 - Automated Functional Testing") {
+      steps {
+        withEnv(["DEPLOYED_BASE_URL=${params.DEPLOYMENT_URL}"]) {
+          powershell '& ".venv-app/Scripts/python.exe" -m pytest tests/test_integration.py -q --junitxml=reports/functional.xml'
+        }
+      }
+    }
+    stage("05 - Integration Testing") {
+      steps {
+        withEnv(["DEPLOYED_BASE_URL=${params.DEPLOYMENT_URL}"]) {
+          powershell '& ".venv-app/Scripts/python.exe" -m pytest tests/test_integration.py -m integration -q --junitxml=reports/integration.xml'
+        }
+      }
+    }
+    stage("06 - Contract Testing") {
+      steps {
+        withEnv(["DEPLOYED_BASE_URL=${params.DEPLOYMENT_URL}"]) {
+          powershell '& ".venv-app/Scripts/python.exe" -m pytest tests/test_contract.py -q --junitxml=reports/contract.xml'
+        }
+      }
+    }
+    stage("07 - Performance Testing") {
+      steps {
+        script {
+          def result = powershell(returnStatus: true, script: '$scanner=Join-Path $env:LOCALAPPDATA "Programs/DevSecOpsTools/k6.exe"; if(Test-Path $scanner){& $scanner run --summary-export reports/k6-summary.json tests/k6/performance.js; exit $LASTEXITCODE}else{exit 127}')
+          if (result != 0) {
+            writeFile file: "reports/k6-status.json", text: "{\"status\":\"BLOCKED\",\"exitCode\":${result}}\n"
+            unstable("k6 unavailable or performance test failed")
+          }
+        }
+      }
+    }
+    stage("08 - Security Testing") {
+      steps {
+        withEnv(["DEPLOYMENT_URL=${params.DEPLOYMENT_URL.replace('127.0.0.1','host.docker.internal').replace('localhost','host.docker.internal')}"]) {
+          script {
+            def result = powershell(returnStatus: true, script: 'docker run --rm -t -v "${PWD}:/zap/wrk/:rw" ghcr.io/zaproxy/zaproxy:stable zap-baseline.py -t "$env:DEPLOYMENT_URL" -r /zap/wrk/reports/zap-baseline.html -J /zap/wrk/reports/zap-baseline.json; exit $LASTEXITCODE')
+            if (result != 0) {
+              writeFile file: "reports/zap-status.json", text: "{\"status\":\"BLOCKED\",\"exitCode\":${result}}\n"
+              unstable("OWASP ZAP unavailable or baseline scan failed")
+            }
+          }
+        }
+      }
+    }
+    stage("09 - Test Result Consolidation") {
+      steps {
+        powershell '''
+          $categories = @{}
+          foreach ($name in "functional","integration","contract") {
+            $path = "reports/$name.xml"
+            if (Test-Path $path) {
+              [xml]$xml = Get-Content $path -Raw
+              $suite = $xml.testsuite
+              if (-not $suite) { $suite = $xml.testsuites.testsuite | Select-Object -First 1 }
+              $categories[$name] = @{total=[int]$suite.tests; passed=[int]$suite.tests-[int]$suite.failures-[int]$suite.errors-[int]$suite.skipped; failed=[int]$suite.failures+[int]$suite.errors; skipped=[int]$suite.skipped}
+            }
+          }
+          $categories | ConvertTo-Json -Depth 4 | Set-Content reports/ct-consolidated.json
+        '''
+      }
+    }
+    stage("10 - Quality Gate Evaluation") {
+      steps {
+        powershell '''
+          foreach ($path in "reports/functional.xml","reports/integration.xml","reports/contract.xml") {
+            if (-not (Test-Path $path)) { throw "Required test report missing: $path" }
+            [xml]$xml = Get-Content $path -Raw
+            $suite = $xml.testsuite
+            if (-not $suite) { $suite = $xml.testsuites.testsuite | Select-Object -First 1 }
+            if ([int]$suite.failures + [int]$suite.errors -gt 0) { throw "Tests failed in $path" }
+          }
+        '''
+      }
+    }
+    stage("11 - HTML Report Generation") {
+      steps {
+        powershell '''
+          $data = Get-Content reports/ct-consolidated.json -Raw | ConvertFrom-Json
+          $rows = foreach ($name in $data.PSObject.Properties.Name) {
+            [pscustomobject]@{Category=$name;Total=$data.$name.total;Passed=$data.$name.passed;Failed=$data.$name.failed;Skipped=$data.$name.skipped}
+          }
+          $rows | ConvertTo-Html -Title "Continuous Testing Results" | Set-Content reports/ct-report.html
+        '''
+        archiveArtifacts artifacts: "reports/ct-report.html", allowEmptyArchive: false
+      }
+    }
+    stage("12 - Record Successful CT Artifact") {
+      steps {
+        script {
+          if (currentBuild.currentResult != "SUCCESS") {
+            error("Artifact is not eligible for production because CT is ${currentBuild.currentResult}")
+          }
+          withEnv(["ARTIFACT_VERSION=${params.ARTIFACT_VERSION}"]) {
+            powershell 'if(-not $env:ARTIFACT_VERSION){exit 0}; $p="C:/Users/manohar.yadav/AppData/Local/Jenkins/home/userContent/jenkins-cicdct-demo"; New-Item -ItemType Directory -Force $p | Out-Null; Set-Content (Join-Path $p "ct-success.txt") $env:ARTIFACT_VERSION'
+          }
+        }
+      }
+    }
   }
   post { always { archiveArtifacts artifacts:"reports/**", allowEmptyArchive:true } }
 }

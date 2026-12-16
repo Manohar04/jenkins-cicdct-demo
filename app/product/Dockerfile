@@ -1,10 +1,12 @@
-FROM python:3.12-slim
+FROM python:3.12-alpine
 WORKDIR /app
 COPY app/requirements.txt /app/requirements.txt
-RUN pip install --trusted-host pypi.org --trusted-host files.pythonhosted.org --no-cache-dir -r /app/requirements.txt
+RUN addgroup -S app && adduser -S -G app -H app \
+    && pip install --trusted-host pypi.org --trusted-host files.pythonhosted.org --no-cache-dir -r /app/requirements.txt
 COPY app/__init__.py app/common.py /app/app/
 COPY app/product/main.py /app/app/product.py
 ENV PYTHONPATH=/app
+USER app
 EXPOSE 8002
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health')"
 CMD ["uvicorn", "app.product:app", "--host", "0.0.0.0", "--port", "8002"]

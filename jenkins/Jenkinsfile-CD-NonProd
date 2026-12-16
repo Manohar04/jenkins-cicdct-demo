@@ -1,28 +1,157 @@
 pipeline {
   agent any
+  options {
+    skipDefaultCheckout()
+    disableConcurrentBuilds()
+  }
   parameters {
-    choice(name:"ENVIRONMENT", choices:["DEV","QA","SIT","UAT","STAGE"], description:"Logical non-production environment")
-    string(name:"ARTIFACT_VERSION", defaultValue:"1.0.0", description:"CI artifact version")
-    string(name:"DEPLOYMENT_TARGET", defaultValue:"LOCAL_DOCKER", description:"Deployment target")
-    booleanParam(name:"ENABLE_ROLLBACK", defaultValue:true)
-    booleanParam(name:"RUN_CT_AFTER_DEPLOYMENT", defaultValue:true)
+    choice(name: "ENVIRONMENT", choices: ["DEV", "QA", "SIT", "UAT", "STAGE"], description: "Logical non-production environment")
+    string(name: "ARTIFACT_VERSION", defaultValue: "1.0.0", description: "CI artifact version")
+    string(name: "DEPLOYMENT_TARGET", defaultValue: "LOCAL_DOCKER", description: "Deployment target")
+    booleanParam(name: "ENABLE_ROLLBACK", defaultValue: true)
+    booleanParam(name: "RUN_CT_AFTER_DEPLOYMENT", defaultValue: true)
   }
   stages {
-    stage("Initialize Deployment") { steps { echo "Deploying ${params.ARTIFACT_VERSION} to ${params.ENVIRONMENT}" } }
-    stage("Validate Parameters") { steps { script { if(params.DEPLOYMENT_TARGET != "LOCAL_DOCKER") error("Unsupported target"); if(!params.ARTIFACT_VERSION) error("Artifact version required") } } }
-    stage("Retrieve Docker Artifact") { steps { powershell '$env:ARTIFACT_VERSION="${params.ARTIFACT_VERSION}"; foreach($s in "gateway","user","product","order"){docker pull "localhost:5000/jenkins-cicdct-demo-$s:$env:ARTIFACT_VERSION"}' } }
-    stage("Validate Artifact Version") { steps { powershell '$env:ARTIFACT_VERSION="${params.ARTIFACT_VERSION}"; docker image inspect "localhost:5000/jenkins-cicdct-demo-gateway:$env:ARTIFACT_VERSION"' } }
-    stage("Check Docker Environment") { steps { powershell 'docker info | Out-Null' } }
-    stage("Prepare Deployment Configuration") { steps { powershell '$envText=@("COMPOSE_PROJECT_NAME=jenkins-cicdct-demo-${params.ENVIRONMENT}".ToLower(), "COMPOSE_NETWORK=jenkins-cicdct-${params.ENVIRONMENT}".ToLower(), "APP_VERSION=${params.ARTIFACT_VERSION}", "DEPLOY_ENVIRONMENT=${params.ENVIRONMENT}", "GATEWAY_PORT=8010"); $envText | Set-Content .env' } }
-    stage("Provision Required Local Docker Resources") { steps { powershell 'docker network inspect "jenkins-cicdct-${params.ENVIRONMENT}".ToLower() 2>$null | Out-Null; if($LASTEXITCODE){docker network create "jenkins-cicdct-${params.ENVIRONMENT}".ToLower()}' } }
-    stage("Configure Container Networking") { steps { echo "Using isolated Compose project and network" } }
-    stage("Deploy Microservices") { steps { powershell '$env:APP_VERSION="${params.ARTIFACT_VERSION}"; $env:DEPLOY_ENVIRONMENT="${params.ENVIRONMENT}"; $env:GATEWAY_PORT="8010"; $env:COMPOSE_PROJECT_NAME=("jenkins-cicdct-demo-"+$env:DEPLOY_ENVIRONMENT).ToLower(); $env:COMPOSE_NETWORK=("jenkins-cicdct-"+$env:DEPLOY_ENVIRONMENT).ToLower(); docker compose up -d --remove-orphans' } }
-    stage("Verify Container Status") { steps { powershell 'docker compose ps' } }
-    stage("Application Health Check") { steps { powershell '$r=Invoke-RestMethod http://127.0.0.1:8010/health -TimeoutSec 10; if($r.status -ne "healthy"){throw "Health check failed"}' } }
-    stage("Readiness Check") { steps { powershell '$r=Invoke-RestMethod http://127.0.0.1:8010/ready -TimeoutSec 10; if($r.status -ne "ready"){throw "Readiness check failed"}' } }
-    stage("Verify Deployed Version") { steps { powershell '$r=Invoke-RestMethod http://127.0.0.1:8010/health -TimeoutSec 10; if($r.version -ne "${params.ARTIFACT_VERSION}"){throw "Version mismatch"}' } }
-    stage("Generate Deployment Report") { steps { powershell 'New-Item -ItemType Directory -Force reports | Out-Null; @{environment="${params.ENVIRONMENT}"; artifact="${params.ARTIFACT_VERSION}"; status="deployed"} | ConvertTo-Json | Set-Content reports/deployment.json'; archiveArtifacts artifacts:"reports/deployment.json", allowEmptyArchive:true } }
-    stage("Trigger Continuous Testing") { when { expression { params.RUN_CT_AFTER_DEPLOYMENT } }; steps { build job:"DEVSECOPS-CT", wait:false, parameters:[[$class:"StringParameterValue", name:"DEPLOYMENT_URL", value:"http://127.0.0.1:8010"]] } }
+    stage("01 - Initialize Deployment") {
+      steps {
+        script {
+          def ports = [DEV: "8010", QA: "8011", SIT: "8012", UAT: "8013", STAGE: "8014"]
+          env.DEPLOY_ENVIRONMENT = params.ENVIRONMENT
+          env.ARTIFACT_VERSION = params.ARTIFACT_VERSION
+          env.GATEWAY_PORT = ports[params.ENVIRONMENT]
+          env.COMPOSE_PROJECT_NAME = "jenkins-cicdct-demo-${params.ENVIRONMENT}".toLowerCase()
+          env.COMPOSE_NETWORK = "jenkins-cicdct-${params.ENVIRONMENT}".toLowerCase()
+          if (!env.GATEWAY_PORT) error("Unsupported environment")
+          env.PREVIOUS_ARTIFACT_VERSION = powershell(returnStdout: true, script: '$p=Join-Path $env:LOCALAPPDATA "jenkins-cicdct-demo/last-good-$env:DEPLOY_ENVIRONMENT.txt"; if(Test-Path $p){(Get-Content $p -Raw).Trim()}').trim()
+          echo "Deploying ${env.ARTIFACT_VERSION} to ${env.DEPLOY_ENVIRONMENT} on port ${env.GATEWAY_PORT}"
+        }
+      }
+    }
+    stage("02 - Validate Parameters") {
+      steps {
+        script {
+          if (params.DEPLOYMENT_TARGET != "LOCAL_DOCKER") error("Unsupported deployment target")
+          if (!(params.ARTIFACT_VERSION ==~ /[A-Za-z0-9][A-Za-z0-9._-]{0,100}/)) error("Invalid artifact version")
+        }
+      }
+    }
+    stage("03 - Retrieve Docker Artifact") {
+      steps {
+        powershell '''
+          foreach ($service in "gateway","user","product","order") {
+            docker pull "localhost:5000/jenkins-cicdct-demo-$service`:$env:ARTIFACT_VERSION"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+        '''
+      }
+    }
+    stage("04 - Validate Artifact Version") {
+      steps {
+        powershell '''
+          foreach ($service in "gateway","user","product","order") {
+            docker image inspect "localhost:5000/jenkins-cicdct-demo-$service`:$env:ARTIFACT_VERSION" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Missing $service image for $env:ARTIFACT_VERSION" }
+          }
+        '''
+      }
+    }
+    stage("05 - Check Docker Environment") {
+      steps { powershell 'docker info | Out-Null; if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}' }
+    }
+    stage("06 - Prepare Deployment Configuration") {
+      steps {
+        writeFile file: ".env", text: "APP_VERSION=${env.ARTIFACT_VERSION}\nDEPLOY_ENVIRONMENT=${env.DEPLOY_ENVIRONMENT}\nGATEWAY_PORT=${env.GATEWAY_PORT}\nCOMPOSE_PROJECT_NAME=${env.COMPOSE_PROJECT_NAME}\nCOMPOSE_NETWORK=${env.COMPOSE_NETWORK}\n"
+      }
+    }
+    stage("07 - Provision Required Local Docker Resources") {
+      steps {
+        powershell '''
+          docker network inspect $env:COMPOSE_NETWORK 2>$null | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            docker network create $env:COMPOSE_NETWORK
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+        '''
+      }
+    }
+    stage("08 - Configure Container Networking") {
+      steps {
+        powershell 'docker network inspect jenkins-cicdct-monitoring 2>$null | Out-Null; if($LASTEXITCODE -ne 0){throw "Monitoring network is missing"}'
+      }
+    }
+    stage("09 - Deploy Microservices") {
+      steps {
+        powershell 'docker compose up -d --no-build; if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}'
+      }
+    }
+    stage("10 - Verify Container Status") {
+      steps {
+        powershell '''
+          docker compose ps
+          $ids = @(docker compose ps -q)
+          if ($ids.Count -ne 4) { throw "Expected four application containers, found $($ids.Count)" }
+          foreach ($id in $ids) {
+            $health = docker inspect --format '{{.State.Health.Status}}' $id
+            if ($health -ne "healthy") { throw "Container $id is $health" }
+          }
+        '''
+      }
+    }
+    stage("11 - Application Health Check") {
+      steps {
+        powershell '$r=Invoke-RestMethod "http://127.0.0.1:$env:GATEWAY_PORT/health" -TimeoutSec 10; if($r.status -ne "healthy"){throw "Health check failed"}'
+      }
+    }
+    stage("12 - Readiness Check") {
+      steps {
+        powershell '$r=Invoke-RestMethod "http://127.0.0.1:$env:GATEWAY_PORT/ready" -TimeoutSec 10; if($r.status -ne "ready"){throw "Readiness check failed"}'
+      }
+    }
+    stage("13 - Verify Deployed Version") {
+      steps {
+        powershell '$r=Invoke-RestMethod "http://127.0.0.1:$env:GATEWAY_PORT/health" -TimeoutSec 10; if($r.version -ne $env:ARTIFACT_VERSION){throw "Version mismatch: $($r.version)"}'
+      }
+    }
+    stage("14 - Record Known-Good Version") {
+      steps {
+        powershell '$p=Join-Path $env:LOCALAPPDATA "jenkins-cicdct-demo"; New-Item -ItemType Directory -Force $p | Out-Null; Set-Content (Join-Path $p "last-good-$env:DEPLOY_ENVIRONMENT.txt") $env:ARTIFACT_VERSION'
+      }
+    }
+    stage("15 - Generate Deployment Report") {
+      steps {
+        writeFile file: "reports/deployment.txt", text: "Environment: ${env.DEPLOY_ENVIRONMENT}\nArtifact: ${env.ARTIFACT_VERSION}\nGateway: http://127.0.0.1:${env.GATEWAY_PORT}\nStatus: deployed\n"
+        archiveArtifacts artifacts: "reports/deployment.txt", allowEmptyArchive: false
+      }
+    }
+    stage("16 - Trigger Continuous Testing") {
+      when { expression { params.RUN_CT_AFTER_DEPLOYMENT } }
+      steps {
+        build job: "DEVSECOPS-CT", wait: false, parameters: [
+          string(name: "DEPLOYMENT_URL", value: "http://127.0.0.1:${env.GATEWAY_PORT}"),
+          string(name: "ARTIFACT_VERSION", value: env.ARTIFACT_VERSION)
+        ]
+      }
+    }
   }
-  post { failure { script { if(params.ENABLE_ROLLBACK){powershell 'docker compose down'}} } }
+  post {
+    failure {
+      script {
+        if (params.ENABLE_ROLLBACK && env.PREVIOUS_ARTIFACT_VERSION) {
+          echo "Rolling back to ${env.PREVIOUS_ARTIFACT_VERSION}"
+          withEnv(["ARTIFACT_VERSION=${env.PREVIOUS_ARTIFACT_VERSION}"]) {
+            powershell '''
+              foreach ($service in "gateway","user","product","order") {
+                docker pull "localhost:5000/jenkins-cicdct-demo-$service`:$env:ARTIFACT_VERSION"
+                if ($LASTEXITCODE -ne 0) { throw "Rollback image unavailable for $service" }
+              }
+              docker compose up -d --no-build
+              if ($LASTEXITCODE -ne 0) { throw "Rollback deployment failed" }
+            '''
+          }
+        } else {
+          echo "Rollback not performed: no previous known-good version is recorded."
+        }
+      }
+    }
+  }
 }
