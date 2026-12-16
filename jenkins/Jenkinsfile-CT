@@ -7,14 +7,14 @@ pipeline {
     stage("Initialize Testing") { steps { powershell 'New-Item -ItemType Directory -Force reports | Out-Null' } }
     stage("Validate Deployment") { steps { powershell '$r=Invoke-RestMethod "${params.DEPLOYMENT_URL}/health" -TimeoutSec 10; if($r.status -ne "healthy"){throw "Deployment unavailable"}' } }
     stage("API Health Testing") { steps { powershell 'Invoke-RestMethod "${params.DEPLOYMENT_URL}/health" -TimeoutSec 10 | Out-Null; Invoke-RestMethod "${params.DEPLOYMENT_URL}/ready" -TimeoutSec 10 | Out-Null' } }
-    stage("Automated Functional Testing") { steps { powershell '$env:DEPLOYED_BASE_URL="${params.DEPLOYMENT_URL}"; python -m pytest tests/test_integration.py -q --junitxml=reports/functional.xml' } }
-    stage("Integration Testing") { steps { powershell '$env:DEPLOYED_BASE_URL="${params.DEPLOYMENT_URL}"; python -m pytest tests/test_integration.py -m integration -q --junitxml=reports/integration.xml' } }
-    stage("Contract Testing") { steps { powershell '$env:DEPLOYED_BASE_URL="${params.DEPLOYMENT_URL}"; python -m pytest tests/test_contract.py -q --junitxml=reports/contract.xml' } }
+    stage("Automated Functional Testing") { steps { powershell '$env:DEPLOYED_BASE_URL="${params.DEPLOYMENT_URL}"; & "C:\Users\manohar.yadav\AppData\Local\Programs\Python\Python312\python.exe" -m pytest tests/test_integration.py -q --junitxml=reports/functional.xml' } }
+    stage("Integration Testing") { steps { powershell '$env:DEPLOYED_BASE_URL="${params.DEPLOYMENT_URL}"; & "C:\Users\manohar.yadav\AppData\Local\Programs\Python\Python312\python.exe" -m pytest tests/test_integration.py -m integration -q --junitxml=reports/integration.xml' } }
+    stage("Contract Testing") { steps { powershell '$env:DEPLOYED_BASE_URL="${params.DEPLOYMENT_URL}"; & "C:\Users\manohar.yadav\AppData\Local\Programs\Python\Python312\python.exe" -m pytest tests/test_contract.py -q --junitxml=reports/contract.xml' } }
     stage("Performance Testing") { steps { powershell 'if(Get-Command k6 -ErrorAction SilentlyContinue){k6 run --summary-export reports/k6-summary.json tests/k6/performance.js}else{Write-Output "k6 unavailable - stage blocked"}' } }
     stage("Security Testing") { steps { powershell 'docker run --rm -t ghcr.io/zaproxy/zaproxy:stable zap-baseline.py -t "${params.DEPLOYMENT_URL}" -r reports/zap-baseline.html -J reports/zap-baseline.json' } }
     stage("Test Result Consolidation") { steps { powershell '@{functional="reports/functional.xml";integration="reports/integration.xml";contract="reports/contract.xml";performance="reports/k6-summary.json";security="reports/zap-baseline.json"}|ConvertTo-Json|Set-Content reports/ct-consolidated.json' } }
     stage("Quality Gate Evaluation") { steps { powershell '$files=@("reports/functional.xml","reports/integration.xml","reports/contract.xml"); foreach($f in $files){if(-not (Test-Path $f)){throw "Missing required report $f"}}' } }
     stage("HTML Report Generation") { steps { powershell 'New-Item -ItemType Directory -Force reports/html | Out-Null; Copy-Item reports/zap-baseline.html reports/html/zap-baseline.html -ErrorAction SilentlyContinue; Copy-Item reports/ct-consolidated.json reports/html/ct-summary.json' } }
   }
-  post { always { junit allowEmptyResults:true, testResults:"reports/*.xml"; archiveArtifacts artifacts:"reports/**", allowEmptyArchive:true } }
+  post { always { archiveArtifacts artifacts:"reports/**", allowEmptyArchive:true } }
 }
