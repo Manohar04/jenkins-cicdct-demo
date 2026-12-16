@@ -1,0 +1,10 @@
+{
+  "title": "Application Health",
+  "uid": "application-health",
+  "schemaVersion": 39,
+  "panels": [
+    {"title":"Gateway Process Metrics","type":"timeseries","gridPos":{"h":8,"w":12,"x":0,"y":0},"targets":[{"expr":"up{job=\"microservices\"}","legendFormat":"{{target}}","refId":"A"}]},
+    {"title":"Application Scrape Health","type":"stat","gridPos":{"h":8,"w":12,"x":12,"y":0},"targets":[{"expr":"sum(up{job=\"microservices\"})","refId":"A"}]},
+    {"title":"Prometheus Targets","type":"table","gridPos":{"h":8,"w":24,"x":0,"y":8},"targets":[{"expr":"up","refId":"A"}]}
+  ]
+}

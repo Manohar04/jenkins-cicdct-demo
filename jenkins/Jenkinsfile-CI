@@ -1,0 +1,47 @@
+pipeline {
+  agent any
+  options { timestamps(); disableConcurrentBuilds() }
+  environment {
+    REGISTRY = "localhost:5000"
+    APP_VERSION = "1.0.0"
+  }
+  stages {
+    stage("SCM Checkout") { steps { checkout scm } }
+    stage("Initialize Build") { steps { powershell 'New-Item -ItemType Directory -Force reports | Out-Null; docker --version' } }
+    stage("Source Validation") { steps { powershell 'python -m compileall -q app' } }
+    stage("Secret Scanning") { steps { powershell 'if (Get-Command gitleaks -ErrorAction SilentlyContinue) { gitleaks detect --source . --report-format json --report-path reports/gitleaks.json --no-banner } else { Write-Output "Gitleaks unavailable - stage blocked" }' } }
+    stage("SAST Scanning") { steps { powershell 'python -m pip install semgrep --disable-pip-version-check -q; python -m semgrep scan --config auto --json --output reports/semgrep.json app' } }
+    stage("SCA Scanning") { steps { powershell 'if (Get-Command trivy -ErrorAction SilentlyContinue) { trivy fs --format json --output reports/trivy-fs.json . } else { Write-Output "Trivy unavailable - stage blocked" }' } }
+    stage("SonarQube Analysis") {
+      steps {
+        withSonarQubeEnv("LocalSonar") {
+          powershell 'if (Get-Command sonar-scanner -ErrorAction SilentlyContinue) { sonar-scanner -Dsonar.projectKey=jenkins-cicdct-demo -Dsonar.sources=app -Dsonar.host.url=http://127.0.0.1:9000 } else { Write-Output "sonar-scanner unavailable - stage blocked" }'
+        }
+      }
+    }
+    stage("SonarQube Quality Gate") {
+      steps { timeout(time: 10, unit: "MINUTES") { waitForQualityGate abortPipeline: true } }
+    }
+    stage("Unit Testing") {
+      steps { powershell 'python -m pip install -r app/requirements.txt --disable-pip-version-check -q; python -m pytest tests/test_api.py -q --junitxml=reports/unit.xml --cov=app --cov-report=xml:reports/coverage.xml --cov-report=html:reports/coverage-html' }
+      post { always { junit allowEmptyResults: true, testResults: "reports/unit.xml" } }
+    }
+    stage("Docker Build") {
+      steps {
+        powershell '''
+          $sha=$env:GIT_COMMIT.Substring(0, [Math]::Min(7,$env:GIT_COMMIT.Length))
+          $tag="${env:APP_VERSION}-build${env:BUILD_NUMBER}-${sha}"
+          "ARTIFACT_VERSION=$tag" | Out-File artifact.env -Encoding ascii
+          $env:APP_VERSION=$tag
+          docker compose build
+        '''
+      }
+    }
+    stage("Container Vulnerability Scanning") { steps { powershell 'if (Get-Command trivy -ErrorAction SilentlyContinue) { trivy image --format json --output reports/trivy-gateway.json localhost:5000/jenkins-cicdct-demo-gateway:${env:APP_VERSION}; trivy image --format json --output reports/trivy-user.json localhost:5000/jenkins-cicdct-demo-user:${env:APP_VERSION} } else { Write-Output "Trivy unavailable - stage blocked" }' } }
+    stage("Artifact Versioning") { steps { powershell '$tag=(Get-Content artifact.env).Replace("ARTIFACT_VERSION=",""); docker tag localhost:5000/jenkins-cicdct-demo-gateway:1.0.0 localhost:5000/jenkins-cicdct-demo-gateway:$tag; docker tag localhost:5000/jenkins-cicdct-demo-user:1.0.0 localhost:5000/jenkins-cicdct-demo-user:$tag; docker tag localhost:5000/jenkins-cicdct-demo-product:1.0.0 localhost:5000/jenkins-cicdct-demo-product:$tag; docker tag localhost:5000/jenkins-cicdct-demo-order:1.0.0 localhost:5000/jenkins-cicdct-demo-order:$tag' } }
+    stage("Publish Docker Artifact") { steps { powershell '$tag=(Get-Content artifact.env).Replace("ARTIFACT_VERSION=",""); foreach($s in "gateway","user","product","order"){docker push "localhost:5000/jenkins-cicdct-demo-$s:$tag"}' } }
+    stage("Generate CI Report") { steps { archiveArtifacts artifacts: "reports/**,artifact.env", allowEmptyArchive: true } }
+    stage("Trigger Non-Production CD") { steps { build job: "DEVSECOPS-CD-NONPROD", wait: false, parameters: [[$class:"StringParameterValue", name:"ARTIFACT_VERSION", value:(readFile("artifact.env").trim().replace("ARTIFACT_VERSION=",""))], [$class:"StringParameterValue", name:"ENVIRONMENT", value:"DEV"], [$class:"StringParameterValue", name:"DEPLOYMENT_TARGET", value:"LOCAL_DOCKER"], [$class:"BooleanParameterValue", name:"ENABLE_ROLLBACK", value:true], [$class:"BooleanParameterValue", name:"RUN_CT_AFTER_DEPLOYMENT", value:true]] } }
+  }
+  post { always { junit allowEmptyResults: true, testResults: "reports/*.xml" } }
+}
