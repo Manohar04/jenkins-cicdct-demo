@@ -8,9 +8,9 @@ pipeline {
   stages {
     stage("SCM Checkout") { steps { checkout scm } }
     stage("Initialize Build") { steps { powershell 'New-Item -ItemType Directory -Force reports | Out-Null; docker --version' } }
-    stage("Source Validation") { steps { powershell '& "C:\Users\manohar.yadav\AppData\Local\Programs\Python\Python312\python.exe" -m compileall -q app' } }
+    stage("Source Validation") { steps { powershell '& "C:/Users/manohar.yadav/AppData/Local/Programs/Python/Python312/python.exe" -m compileall -q app' } }
     stage("Secret Scanning") { steps { powershell 'if (Get-Command gitleaks -ErrorAction SilentlyContinue) { gitleaks detect --source . --report-format json --report-path reports/gitleaks.json --no-banner } else { Write-Output "Gitleaks unavailable - stage blocked" }' } }
-    stage("SAST Scanning") { steps { powershell '& "C:\Users\manohar.yadav\AppData\Local\Programs\Python\Python312\python.exe" -m pip install semgrep --disable-pip-version-check -q; & "C:\Users\manohar.yadav\AppData\Local\Programs\Python\Python312\python.exe" -m semgrep scan --config auto --json --output reports/semgrep.json app' } }
+    stage("SAST Scanning") { steps { powershell '& "C:/Users/manohar.yadav/AppData/Local/Programs/Python/Python312/python.exe" -m pip install semgrep --disable-pip-version-check -q; & "C:/Users/manohar.yadav/AppData/Local/Programs/Python/Python312/python.exe" -m semgrep scan --config auto --json --output reports/semgrep.json app' } }
     stage("SCA Scanning") { steps { powershell 'if (Get-Command trivy -ErrorAction SilentlyContinue) { trivy fs --format json --output reports/trivy-fs.json . } else { Write-Output "Trivy unavailable - stage blocked" }' } }
     stage("SonarQube Analysis") {
       steps {
@@ -21,7 +21,7 @@ pipeline {
       steps { echo "Sonar quality gate waits are enabled after Sonar Jenkins plugin integration" }
     }
     stage("Unit Testing") {
-      steps { powershell '& "C:\Users\manohar.yadav\AppData\Local\Programs\Python\Python312\python.exe" -m pip install -r app/requirements.txt --disable-pip-version-check -q; & "C:\Users\manohar.yadav\AppData\Local\Programs\Python\Python312\python.exe" -m pytest tests/test_api.py -q --junitxml=reports/unit.xml --cov=app --cov-report=xml:reports/coverage.xml --cov-report=html:reports/coverage-html' }
+      steps { powershell '& "C:/Users/manohar.yadav/AppData/Local/Programs/Python/Python312/python.exe" -m pip install -r app/requirements.txt --disable-pip-version-check -q; & "C:/Users/manohar.yadav/AppData/Local/Programs/Python/Python312/python.exe" -m pytest tests/test_api.py -q --junitxml=reports/unit.xml --cov=app --cov-report=xml:reports/coverage.xml --cov-report=html:reports/coverage-html' }
     }
     stage("Docker Build") {
       steps {
