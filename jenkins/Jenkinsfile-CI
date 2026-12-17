@@ -139,12 +139,16 @@ pipeline {
         withCredentials([string(credentialsId: "sonarqube-token", variable: "SONAR_TOKEN")]) {
           powershell '''
             $scannerImage = "sonarsource/sonar-scanner-cli:12.5.0.4351_8.5.0"
+            if (Test-Path -LiteralPath ".scannerwork") {
+              Remove-Item -LiteralPath ".scannerwork" -Recurse -Force
+            }
+            New-Item -ItemType Directory -Path ".scannerwork" -Force | Out-Null
             docker run --rm `
               -e "SONAR_HOST_URL=$env:SONAR_HOST_URL" `
               -e "SONAR_TOKEN=$env:SONAR_TOKEN" `
               --volume "$($env:WORKSPACE):/usr/src" `
               --workdir /usr/src `
-              $scannerImage "-Dsonar.working.directory=/usr/src/.scannerwork"
+              $scannerImage "-Dsonar.scanner.metadataFilePath=/usr/src/.scannerwork/report-task.txt"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             if (-not (Test-Path ".scannerwork/report-task.txt")) {
               throw "SonarScanner completed without a Compute Engine task report"
