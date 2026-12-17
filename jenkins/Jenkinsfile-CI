@@ -144,7 +144,7 @@ pipeline {
               -e "SONAR_TOKEN=$env:SONAR_TOKEN" `
               --volume "$($env:WORKSPACE):/usr/src" `
               --workdir /usr/src `
-              $scannerImage -Dsonar.working.directory=/usr/src/.scannerwork
+              $scannerImage "-Dsonar.working.directory=/usr/src/.scannerwork"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             if (-not (Test-Path ".scannerwork/report-task.txt")) {
               throw "SonarScanner completed without a Compute Engine task report"
