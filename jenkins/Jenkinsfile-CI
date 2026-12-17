@@ -76,7 +76,7 @@ pipeline {
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $caBundle = Join-Path $env:TEMP "semgrep-ca-$PID.pem"
             try {
-              $certificates = @(Get-ChildItem Cert:\CurrentUser\Root,Cert:\LocalMachine\Root |
+              $certificates = @(Get-ChildItem Cert:\\CurrentUser\\Root,Cert:\\LocalMachine\\Root |
                 Group-Object Thumbprint | ForEach-Object { $_.Group[0] })
               if (-not $certificates) { throw "No trusted Windows root certificates were found" }
               $pem = foreach ($certificate in $certificates) {
