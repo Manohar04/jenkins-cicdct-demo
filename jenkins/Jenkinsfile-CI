@@ -74,8 +74,23 @@ pipeline {
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & ".venv-semgrep/Scripts/python.exe" -m pip install semgrep --disable-pip-version-check -q
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & ".venv-semgrep/Scripts/semgrep.exe" scan --config auto --json --output reports/semgrep.json --error app
-            exit $LASTEXITCODE
+            $caBundle = Join-Path $env:TEMP "semgrep-ca-$PID.pem"
+            try {
+              $certificates = @(Get-ChildItem Cert:\CurrentUser\Root,Cert:\LocalMachine\Root |
+                Group-Object Thumbprint | ForEach-Object { $_.Group[0] })
+              if (-not $certificates) { throw "No trusted Windows root certificates were found" }
+              $pem = foreach ($certificate in $certificates) {
+                "-----BEGIN CERTIFICATE-----"
+                [Convert]::ToBase64String($certificate.RawData, [Base64FormattingOptions]::InsertLineBreaks)
+                "-----END CERTIFICATE-----"
+              }
+              [System.IO.File]::WriteAllLines($caBundle, [string[]]$pem, [Text.Encoding]::ASCII)
+              $env:REQUESTS_CA_BUNDLE = $caBundle
+              & ".venv-semgrep/Scripts/semgrep.exe" scan --config auto --json --output reports/semgrep.json --error app
+              exit $LASTEXITCODE
+            } finally {
+              if (Test-Path -LiteralPath $caBundle) { Remove-Item -LiteralPath $caBundle -Force }
+            }
           ''')
           if (result != 0) {
             error("Semgrep failed or reported findings; review reports/semgrep.json")

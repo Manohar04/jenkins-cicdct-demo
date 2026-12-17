@@ -17,7 +17,7 @@ def create_app(title: str, version: str = "1.0.0") -> FastAPI:
     app = FastAPI(title=title, version=version)
     registry = CollectorRegistry()
     ProcessCollector(registry=registry)
-    requests = Counter(
+    request_count = Counter(
         "http_requests_total",
         "Total HTTP requests",
         ("service", "method", "path", "status"),
@@ -41,7 +41,7 @@ def create_app(title: str, version: str = "1.0.0") -> FastAPI:
         finally:
             route = request.scope.get("route")
             path = route.path if route else "unmatched"
-            requests.labels(title, request.method, path, status).inc()
+            request_count.labels(title, request.method, path, status).inc()
             latency.labels(title, request.method, path).observe(time.perf_counter() - started)
 
     @app.get("/health")
