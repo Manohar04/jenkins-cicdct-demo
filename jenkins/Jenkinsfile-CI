@@ -165,6 +165,8 @@ pipeline {
             $taskUrlLine = Get-Content $taskFile | Where-Object { $_ -like "ceTaskUrl=*" } | Select-Object -First 1
             if (-not $taskUrlLine) { throw "SonarScanner report has no Compute Engine task URL" }
             $taskUrl = $taskUrlLine.Substring("ceTaskUrl=".Length)
+            $taskUrl = $taskUrl -replace '://host\.docker\.internal(?=[:/])', '://127.0.0.1'
+            $sonarHostUrl = $env:SONAR_HOST_URL -replace '://host\.docker\.internal(?=[:/])', '://127.0.0.1'
             $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$($env:SONAR_TOKEN):"))
             $headers = @{ Authorization = "Basic $auth" }
             $task = $null
@@ -176,7 +178,7 @@ pipeline {
             if (-not $task -or $task.task.status -ne "SUCCESS" -or -not $task.task.analysisId) {
               throw "SonarQube analysis did not complete successfully"
             }
-            $gateUrl = "$env:SONAR_HOST_URL/api/qualitygates/project_status?analysisId=$($task.task.analysisId)"
+            $gateUrl = "$sonarHostUrl/api/qualitygates/project_status?analysisId=$($task.task.analysisId)"
             $gate = Invoke-RestMethod -Uri $gateUrl -Headers $headers -TimeoutSec 15
             $gate.projectStatus | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 reports/sonarqube-quality-gate.json
             if ($gate.projectStatus.status -ne "OK") {
