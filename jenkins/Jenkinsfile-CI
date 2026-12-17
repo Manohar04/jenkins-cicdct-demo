@@ -248,8 +248,28 @@ pipeline {
                 if ($_.Exception.Response) { $statusCode = [int]$_.Exception.Response.StatusCode }
                 throw "Nexus registry credential check failed with HTTP $statusCode"
               }
-              $env:NEXUS_PASSWORD | docker login $env:REGISTRY --username $env:NEXUS_USER --password-stdin | Out-Null
-              if ($LASTEXITCODE -ne 0) { throw "Nexus registry login failed" }
+              $loginInfo = New-Object System.Diagnostics.ProcessStartInfo
+              $loginInfo.FileName = (Get-Command docker.exe -ErrorAction Stop).Source
+              $loginInfo.Arguments = "login $env:REGISTRY --username $env:NEXUS_USER --password-stdin"
+              $loginInfo.UseShellExecute = $false
+              $loginInfo.RedirectStandardInput = $true
+              $loginProcess = New-Object System.Diagnostics.Process
+              $loginProcess.StartInfo = $loginInfo
+              $started = $false
+              try {
+                if (-not $loginProcess.Start()) { throw "Could not start Docker login process" }
+                $started = $true
+                $loginProcess.StandardInput.WriteLine($env:NEXUS_PASSWORD)
+                $loginProcess.StandardInput.Close()
+                $loginProcess.WaitForExit()
+                if ($loginProcess.ExitCode -ne 0) { throw "Nexus registry login failed (exit code $($loginProcess.ExitCode))" }
+              } finally {
+                if ($started -and -not $loginProcess.HasExited) {
+                  $loginProcess.StandardInput.Close()
+                  $loginProcess.WaitForExit()
+                }
+                $loginProcess.Dispose()
+              }
               $versioned = "$env:REGISTRY/jenkins-cicdct-demo-$env:MICROSERVICE`:$env:ARTIFACT_VERSION"
               $latest = "$env:REGISTRY/jenkins-cicdct-demo-$env:MICROSERVICE`:latest"
               docker push $versioned
