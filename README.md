@@ -19,8 +19,11 @@ Services:
 | Grafana | `http://127.0.0.1:3000` | Admin user/password are in `.env`; Prometheus datasource and application dashboard are provisioned. |
 | SonarQube | `http://127.0.0.1:9000` | First login is `admin` / `admin`; change the password immediately. |
 | Nexus | `http://127.0.0.1:8081` | Initial admin password is in the `jenkins-cicdct-nexus` container at `/nexus-data/admin.password`. |
-| Nexus Docker registry | `localhost:5001` | Create a Docker hosted repository with HTTP connector port `5001`. |
+| Nexus Docker registry | `localhost:5001` | The setup script configures the hosted Docker repository on this port. |
 
+Before running the Nexus setup, complete the Community Edition EULA in the
+Nexus administrator onboarding wizard. The Docker registry returns HTTP 403
+until the EULA is accepted; the setup script does not accept legal terms.
 After Nexus and SonarQube report ready, configure the local repository and
 security gate:
 
@@ -29,9 +32,10 @@ security gate:
 .\scripts\configure-sonarqube.ps1
 ```
 
-The Nexus script creates a hosted Docker repository on port `5001` and a
-least-privilege CI account. Its password is in the ignored local `.env` file.
-Add username `jenkins-ci` and that password to Jenkins as
+The Nexus script creates a hosted Docker repository on port `5001`, activates
+the Docker Bearer Token Realm, and creates a least-privilege CI account. Its
+password is in the ignored local `.env` file. Add username `jenkins-ci` and
+that password to Jenkins as
 `nexus-docker-credentials`.
 
 The SonarQube script rotates the initial admin password, creates the project

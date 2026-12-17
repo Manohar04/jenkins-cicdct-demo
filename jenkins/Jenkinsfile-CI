@@ -237,6 +237,17 @@ pipeline {
         withCredentials([usernamePassword(credentialsId: "nexus-docker-credentials", usernameVariable: "NEXUS_USER", passwordVariable: "NEXUS_PASSWORD")]) {
           powershell '''
             try {
+              if ([string]::IsNullOrWhiteSpace($env:NEXUS_USER) -or [string]::IsNullOrWhiteSpace($env:NEXUS_PASSWORD)) {
+                throw "Nexus registry credentials were not bound to the publish stage"
+              }
+              $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$($env:NEXUS_USER):$($env:NEXUS_PASSWORD)"))
+              try {
+                Invoke-WebRequest -Uri "http://$env:REGISTRY/v2/" -Headers @{ Authorization = "Basic $auth" } -UseBasicParsing -TimeoutSec 15 | Out-Null
+              } catch {
+                $statusCode = 0
+                if ($_.Exception.Response) { $statusCode = [int]$_.Exception.Response.StatusCode }
+                throw "Nexus registry credential check failed with HTTP $statusCode"
+              }
               $env:NEXUS_PASSWORD | docker login $env:REGISTRY --username $env:NEXUS_USER --password-stdin | Out-Null
               if ($LASTEXITCODE -ne 0) { throw "Nexus registry login failed" }
               $versioned = "$env:REGISTRY/jenkins-cicdct-demo-$env:MICROSERVICE`:$env:ARTIFACT_VERSION"

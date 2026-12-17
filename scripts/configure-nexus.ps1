@@ -40,7 +40,7 @@ function Invoke-NexusApi([string]$Method, [string]$Path, $Body = $null) {
   }
   if ($null -ne $Body) {
     $params.ContentType = "application/json"
-    $params.Body = $Body | ConvertTo-Json -Depth 8
+    $params.Body = ConvertTo-Json -InputObject $Body -Depth 8
   }
   return Invoke-RestMethod @params
 }
@@ -75,6 +75,11 @@ if (-not $adminPassword) {
 }
 $headers = New-AuthHeader "admin" $adminPassword
 
+$eula = Invoke-NexusApi "Get" "/service/rest/v1/system/eula"
+if (-not $eula.accepted) {
+  throw "Accept the Nexus Community Edition EULA through the administrator onboarding wizard before configuring the Docker registry."
+}
+
 $repositories = @(Invoke-NexusApi "Get" "/service/rest/v1/repositories")
 if (-not ($repositories | Where-Object { $_.name -eq "docker-hosted" })) {
   $repository = @{
@@ -92,6 +97,12 @@ if (-not ($repositories | Where-Object { $_.name -eq "docker-hosted" })) {
     }
   }
   Invoke-NexusApi "Post" "/service/rest/v1/repositories/docker/hosted" $repository | Out-Null
+}
+
+$activeRealms = Invoke-NexusApi "Get" "/service/rest/v1/security/realms/active"
+if ($activeRealms -notcontains "DockerToken") {
+  $activeRealms += "DockerToken"
+  Invoke-NexusApi "Put" "/service/rest/v1/security/realms/active" $activeRealms | Out-Null
 }
 
 $roles = @(Invoke-NexusApi "Get" "/service/rest/v1/security/roles")
