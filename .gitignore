@@ -6,3 +6,6 @@ reports/
 coverage.xml
 htmlcov/
 *.log
+.env
+.env.*
+!.env.example

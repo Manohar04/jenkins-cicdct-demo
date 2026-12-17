@@ -2,6 +2,7 @@ services:
   prometheus:
     image: prom/prometheus:v3.5.0
     container_name: jenkins-cicdct-prometheus
+    restart: unless-stopped
     ports:
       - "9090:9090"
     volumes:
@@ -10,13 +11,14 @@ services:
     networks: [jenkins-cicdct-monitoring]
 
   grafana:
-    image: grafana/grafana:11.6.1
+    image: grafana/grafana:12.1.0
     container_name: jenkins-cicdct-grafana
+    restart: unless-stopped
     ports:
       - "3000:3000"
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in .env}
       GF_USERS_ALLOW_SIGN_UP: "false"
     volumes:
       - grafana-data:/var/lib/grafana
@@ -25,17 +27,54 @@ services:
       - ./monitoring/dashboards:/var/lib/grafana/dashboards:ro
     networks: [jenkins-cicdct-monitoring]
 
+  sonarqube-db:
+    image: postgres:16-alpine
+    container_name: jenkins-cicdct-sonarqube-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: sonarqube
+      POSTGRES_USER: sonar
+      POSTGRES_PASSWORD: ${SONAR_DB_PASSWORD:?Set SONAR_DB_PASSWORD in .env}
+    volumes:
+      - sonarqube-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sonar -d sonarqube"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [jenkins-cicdct-monitoring]
+
   sonarqube:
     image: sonarqube:lts-community
     container_name: jenkins-cicdct-sonarqube
+    restart: unless-stopped
     ports:
       - "9000:9000"
     environment:
       SONAR_ES_BOOTSTRAP_CHECKS_DISABLE: "true"
+      SONAR_JDBC_URL: jdbc:postgresql://sonarqube-db:5432/sonarqube
+      SONAR_JDBC_USERNAME: sonar
+      SONAR_JDBC_PASSWORD: ${SONAR_DB_PASSWORD:?Set SONAR_DB_PASSWORD in .env}
+    depends_on:
+      sonarqube-db:
+        condition: service_healthy
     volumes:
       - sonarqube-data:/opt/sonarqube/data
       - sonarqube-extensions:/opt/sonarqube/extensions
       - sonarqube-logs:/opt/sonarqube/logs
+    networks: [jenkins-cicdct-monitoring]
+
+  nexus:
+    image: sonatype/nexus3:3.99.2
+    container_name: jenkins-cicdct-nexus
+    restart: unless-stopped
+    ports:
+      - "8081:8081"
+      - "5001:5001"
+    environment:
+      INSTALL4J_ADD_VM_PARAMS: "-Xms768m -Xmx768m -XX:MaxDirectMemorySize=768m -Djava.util.prefs.userRoot=/nexus-data/javaprefs"
+    volumes:
+      - nexus-data:/nexus-data
     networks: [jenkins-cicdct-monitoring]
 
 networks:
@@ -45,6 +84,8 @@ networks:
 volumes:
   prometheus-data:
   grafana-data:
+  sonarqube-db:
   sonarqube-data:
   sonarqube-extensions:
   sonarqube-logs:
+  nexus-data:

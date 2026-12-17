@@ -4,9 +4,21 @@ pipeline {
     skipDefaultCheckout()
     disableConcurrentBuilds()
   }
+  parameters {
+    choice(
+      name: "MICROSERVICE",
+      choices: ["gateway", "user", "product", "order"],
+      description: "Select the one microservice to validate, build, and publish"
+    )
+    string(
+      name: "APP_VERSION",
+      defaultValue: "1.0.0",
+      description: "Semantic base version used to create a unique artifact tag"
+    )
+  }
   environment {
-    REGISTRY = "localhost:5000"
-    APP_VERSION = "1.0.0"
+    REGISTRY = "localhost:5001"
+    SONAR_HOST_URL = "http://host.docker.internal:9000"
   }
   stages {
     stage("01 - SCM Checkout") {
@@ -20,67 +32,76 @@ pipeline {
         }
       }
     }
-    stage("02 - Initialize Build") {
+    stage("02 - Validate Build Parameters") {
       steps {
+        script {
+          if (!(params.MICROSERVICE in ["gateway", "user", "product", "order"])) {
+            error("Unsupported microservice selection")
+          }
+          if (!(params.APP_VERSION ==~ /\d+\.\d+\.\d+([.-][A-Za-z0-9.-]+)?/)) {
+            error("APP_VERSION must be a semantic version such as 1.2.3")
+          }
+        }
         powershell 'New-Item -ItemType Directory -Force reports | Out-Null; docker --version'
       }
     }
-    stage("03 - Source Validation") {
-      steps {
-        powershell '& "C:/Users/manohar.yadav/AppData/Local/Programs/Python/Python312/python.exe" -m compileall -q app'
-      }
-    }
-    stage("04 - Secret Scanning") {
+    stage("03 - Secret Scanning (Gitleaks)") {
       steps {
         script {
-          def result = powershell(returnStatus: true, script: '$scanner=Join-Path $env:LOCALAPPDATA "Programs/DevSecOpsTools/gitleaks.exe"; $git=Join-Path $env:LOCALAPPDATA "Programs/Git/cmd"; if (-not (Test-Path $scanner) -or -not (Test-Path (Join-Path $git "git.exe"))) { exit 127 }; $env:PATH="$git;$env:PATH"; & $scanner git --redact=100 --report-format json --report-path reports/gitleaks.json --no-banner; exit $LASTEXITCODE')
+          def result = powershell(returnStatus: true, script: '''
+            $scanner = Join-Path $env:LOCALAPPDATA "Programs/DevSecOpsTools/gitleaks.exe"
+            $git = Join-Path $env:LOCALAPPDATA "Programs/Git/cmd"
+            if (-not (Test-Path $scanner) -or -not (Test-Path (Join-Path $git "git.exe"))) {
+              Write-Error "Gitleaks or Git is not installed for the Jenkins account"
+              exit 127
+            }
+            $env:PATH = "$git;$env:PATH"
+            & $scanner git --redact=100 --report-format json --report-path reports/gitleaks.json --no-banner
+            exit $LASTEXITCODE
+          ''')
           if (result != 0) {
-            writeFile file: "reports/gitleaks-status.json", text: "{\"status\":\"BLOCKED\",\"exitCode\":${result}}\n"
-            unstable("Gitleaks unavailable or scan failed; see reports/gitleaks-status.json")
+            error("Gitleaks failed or found a secret; review the redacted CI report")
           }
         }
       }
     }
-    stage("05 - SAST Scanning") {
+    stage("04 - SAST Scanning (Semgrep)") {
       steps {
         script {
-          def result = powershell(returnStatus: true, script: '& "C:/Users/manohar.yadav/AppData/Local/Programs/Python/Python312/python.exe" -m venv .venv-semgrep; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & ".venv-semgrep/Scripts/python.exe" -m pip install semgrep --disable-pip-version-check -q; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & ".venv-semgrep/Scripts/python.exe" -m semgrep scan --config auto --json --output reports/semgrep.json app; exit $LASTEXITCODE')
+          def result = powershell(returnStatus: true, script: '''
+            $python = "C:/Users/manohar.yadav/AppData/Local/Programs/Python/Python312/python.exe"
+            & $python -m venv .venv-semgrep
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & ".venv-semgrep/Scripts/python.exe" -m pip install semgrep --disable-pip-version-check -q
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & ".venv-semgrep/Scripts/semgrep.exe" scan --config auto --json --output reports/semgrep.json --error app
+            exit $LASTEXITCODE
+          ''')
           if (result != 0) {
-            writeFile file: "reports/semgrep-status.json", text: "{\"status\":\"BLOCKED\",\"exitCode\":${result}}\n"
-            unstable("Semgrep unavailable or scan failed; see reports/semgrep-status.json")
+            error("Semgrep failed or reported findings; review reports/semgrep.json")
           }
         }
       }
     }
-    stage("06 - SCA Scanning") {
+    stage("05 - SCA Scanning (Trivy Filesystem)") {
       steps {
         script {
-          def result = powershell(returnStatus: true, script: '$scanner=Join-Path $env:LOCALAPPDATA "Programs/DevSecOpsTools/trivy.exe"; if (-not (Test-Path $scanner)) { exit 127 }; & $scanner fs --format json --output reports/trivy-fs.json .; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $report=Get-Content reports/trivy-fs.json -Raw | ConvertFrom-Json; $blockers=@($report.Results | ForEach-Object { $_.Vulnerabilities } | Where-Object { $_.Severity -in @("CRITICAL","HIGH") }); $blockers += @($report.Results | ForEach-Object { $_.Misconfigurations } | Where-Object { $_.Severity -in @("CRITICAL","HIGH") }); if ($blockers.Count -gt 0) { Write-Error "Trivy found $($blockers.Count) high/critical filesystem findings"; exit 1 }; exit 0')
+          def result = powershell(returnStatus: true, script: '''
+            $scanner = Join-Path $env:LOCALAPPDATA "Programs/DevSecOpsTools/trivy.exe"
+            if (-not (Test-Path $scanner)) {
+              Write-Error "Trivy is not installed for the Jenkins account"
+              exit 127
+            }
+            & $scanner fs --scanners vuln,misconfig --severity HIGH,CRITICAL --exit-code 1 --format json --output reports/trivy-fs.json .
+            exit $LASTEXITCODE
+          ''')
           if (result != 0) {
-            writeFile file: "reports/trivy-fs-status.json", text: "{\"status\":\"BLOCKED\",\"exitCode\":${result}}\n"
-            unstable("Trivy unavailable or filesystem scan failed; see reports/trivy-fs-status.json")
+            error("Trivy filesystem scan failed or found high/critical issues; review reports/trivy-fs.json")
           }
         }
       }
     }
-    stage("07 - SonarQube Analysis") {
-      steps {
-        script {
-          def result = powershell(returnStatus: true, script: 'if (Get-Command sonar-scanner -ErrorAction SilentlyContinue) { sonar-scanner -Dsonar.projectKey=jenkins-cicdct-demo -Dsonar.sources=app -Dsonar.host.url=http://127.0.0.1:9000; exit $LASTEXITCODE } else { exit 127 }')
-          if (result != 0) {
-            writeFile file: "reports/sonar-status.json", text: "{\"status\":\"BLOCKED\",\"exitCode\":${result}}\n"
-            unstable("SonarQube scanner unavailable or analysis failed")
-          }
-        }
-      }
-    }
-    stage("08 - SonarQube Quality Gate") {
-      steps {
-        echo "Quality gate enforcement requires the Jenkins SonarQube integration plugin and configured server credentials."
-        unstable("Quality gate integration is not configured")
-      }
-    }
-    stage("09 - Unit Testing and Coverage") {
+    stage("06 - Unit Tests and Coverage") {
       steps {
         powershell '''
           $python = "C:/Users/manohar.yadav/AppData/Local/Programs/Python/Python312/python.exe"
@@ -89,114 +110,139 @@ pipeline {
           & ".venv-app/Scripts/python.exe" -m pip install -r app/requirements-dev.txt --disable-pip-version-check -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ".venv-app/Scripts/python.exe" -m pytest tests/test_api.py -q --junitxml=reports/unit.xml --cov=app --cov-report=xml:reports/coverage.xml --cov-report=html:reports/coverage-html
+          exit $LASTEXITCODE
         '''
       }
     }
-    stage("10 - Artifact Versioning") {
+    stage("07 - SonarQube Analysis") {
       steps {
-        script {
-          env.ARTIFACT_VERSION = "${env.APP_VERSION}-build${env.BUILD_NUMBER}-${env.GIT_COMMIT.take(7)}"
-          writeFile file: "artifact.env", text: "ARTIFACT_VERSION=${env.ARTIFACT_VERSION}\n"
-          echo "Building artifact ${env.ARTIFACT_VERSION}"
+        withCredentials([string(credentialsId: "sonarqube-token", variable: "SONAR_TOKEN")]) {
+          powershell '''
+            $scannerImage = "sonarsource/sonar-scanner-cli:12.5.0.4351_8.5.0"
+            docker run --rm `
+              -e "SONAR_HOST_URL=$env:SONAR_HOST_URL" `
+              -e "SONAR_TOKEN=$env:SONAR_TOKEN" `
+              --volume "$($env:WORKSPACE):/usr/src" `
+              --workdir /usr/src `
+              $scannerImage
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not (Test-Path ".scannerwork/report-task.txt")) {
+              throw "SonarScanner completed without a Compute Engine task report"
+            }
+          '''
         }
       }
     }
-    stage("11 - Docker Build Gateway") {
+    stage("08 - Enforce SonarQube Security Gate") {
       steps {
-        powershell '$env:APP_VERSION=$env:ARTIFACT_VERSION; docker compose build --pull gateway'
+        withCredentials([string(credentialsId: "sonarqube-token", variable: "SONAR_TOKEN")]) {
+          powershell '''
+            $taskFile = ".scannerwork/report-task.txt"
+            $taskUrlLine = Get-Content $taskFile | Where-Object { $_ -like "ceTaskUrl=*" } | Select-Object -First 1
+            if (-not $taskUrlLine) { throw "SonarScanner report has no Compute Engine task URL" }
+            $taskUrl = $taskUrlLine.Substring("ceTaskUrl=".Length)
+            $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$($env:SONAR_TOKEN):"))
+            $headers = @{ Authorization = "Basic $auth" }
+            $task = $null
+            for ($attempt = 0; $attempt -lt 120; $attempt++) {
+              $task = Invoke-RestMethod -Uri $taskUrl -Headers $headers -TimeoutSec 15
+              if ($task.task.status -notin @("PENDING", "IN_PROGRESS")) { break }
+              Start-Sleep -Seconds 5
+            }
+            if (-not $task -or $task.task.status -ne "SUCCESS" -or -not $task.task.analysisId) {
+              throw "SonarQube analysis did not complete successfully"
+            }
+            $gateUrl = "$env:SONAR_HOST_URL/api/qualitygates/project_status?analysisId=$($task.task.analysisId)"
+            $gate = Invoke-RestMethod -Uri $gateUrl -Headers $headers -TimeoutSec 15
+            $gate.projectStatus | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 reports/sonarqube-quality-gate.json
+            if ($gate.projectStatus.status -ne "OK") {
+              throw "SonarQube quality gate is $($gate.projectStatus.status); see reports/sonarqube-quality-gate.json"
+            }
+            Write-Output "SonarQube quality gate passed."
+          '''
+        }
       }
     }
-    stage("12 - Docker Build User Service") {
+    stage("09 - Generate Unique Artifact Version") {
       steps {
-        powershell '$env:APP_VERSION=$env:ARTIFACT_VERSION; docker compose build --pull user'
+        script {
+          env.ARTIFACT_VERSION = "${params.APP_VERSION}-build${env.BUILD_NUMBER}-${env.GIT_COMMIT.take(7)}"
+          writeFile file: "artifact.env", text: "MICROSERVICE=${params.MICROSERVICE}\nARTIFACT_VERSION=${env.ARTIFACT_VERSION}\nGIT_COMMIT=${env.GIT_COMMIT}\n"
+          echo "Building ${params.MICROSERVICE}:${env.ARTIFACT_VERSION}"
+        }
       }
     }
-    stage("13 - Docker Build Product Service") {
+    stage("10 - Build Selected Microservice") {
       steps {
-        powershell '$env:APP_VERSION=$env:ARTIFACT_VERSION; docker compose build --pull product'
+        powershell '''
+          $env:APP_VERSION = $env:ARTIFACT_VERSION
+          docker compose build --pull $env:MICROSERVICE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $source = "localhost:5000/jenkins-cicdct-demo-$env:MICROSERVICE`:$env:ARTIFACT_VERSION"
+          $target = "$env:REGISTRY/jenkins-cicdct-demo-$env:MICROSERVICE`:$env:ARTIFACT_VERSION"
+          docker image tag $source $target
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          docker image tag $target "$env:REGISTRY/jenkins-cicdct-demo-$env:MICROSERVICE`:latest"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        '''
       }
     }
-    stage("14 - Docker Build Order Service") {
-      steps {
-        powershell '$env:APP_VERSION=$env:ARTIFACT_VERSION; docker compose build --pull order'
-      }
-    }
-    stage("15 - Container Vulnerability Scanning") {
+    stage("11 - Scan Selected Container Image") {
       steps {
         script {
           def result = powershell(returnStatus: true, script: '''
-            $tag = $env:ARTIFACT_VERSION
             $scanner = Join-Path $env:LOCALAPPDATA "Programs/DevSecOpsTools/trivy.exe"
-            if (-not (Test-Path $scanner)) { exit 127 }
-            $blockers = @()
-            foreach ($service in "gateway","user","product","order") {
-              $reportPath = "reports/trivy-$service.json"
-              $image = "localhost:5000/jenkins-cicdct-demo-$service`:$tag"
-              & $scanner image --format json --output $reportPath $image
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-              $report = Get-Content $reportPath -Raw | ConvertFrom-Json
-              $blockers += @($report.Results | ForEach-Object { $_.Vulnerabilities } | Where-Object { $_.Severity -in @("CRITICAL","HIGH") })
+            if (-not (Test-Path $scanner)) {
+              Write-Error "Trivy is not installed for the Jenkins account"
+              exit 127
             }
-            if ($blockers.Count -gt 0) {
-              Write-Error "Trivy found $($blockers.Count) high/critical image vulnerabilities"
-              exit 1
-            }
-            exit 0
+            $image = "$env:REGISTRY/jenkins-cicdct-demo-$env:MICROSERVICE`:$env:ARTIFACT_VERSION"
+            & $scanner image --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output reports/trivy-image.json $image
+            exit $LASTEXITCODE
           ''')
           if (result != 0) {
-            writeFile file: "reports/trivy-image-status.json", text: "{\"status\":\"BLOCKED\",\"exitCode\":${result}}\n"
-            unstable("Trivy image scan unavailable or failed")
+            error("Trivy image scan failed or found high/critical issues; review reports/trivy-image.json")
           }
         }
       }
     }
-    stage("16 - Publish Docker Artifact") {
-      when { expression { currentBuild.currentResult == "SUCCESS" } }
+    stage("12 - Publish Versioned Artifact to Nexus") {
       steps {
-        powershell '''
-          $tag = $env:ARTIFACT_VERSION
-          foreach ($service in "gateway","user","product","order") {
-            docker push "localhost:5000/jenkins-cicdct-demo-$service`:$tag"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-        '''
-      }
-    }
-    stage("17 - Generate CI Report") {
-      steps {
-        archiveArtifacts artifacts: "reports/**,artifact.env", allowEmptyArchive: true
-      }
-    }
-    stage("18 - Record Successful CI Artifact") {
-      steps {
-        script {
-          if (currentBuild.currentResult != "SUCCESS") {
-            error("Artifact is not eligible for CD because CI is ${currentBuild.currentResult}")
-          }
-          powershell '$p="C:/Users/manohar.yadav/AppData/Local/Jenkins/home/userContent/jenkins-cicdct-demo"; New-Item -ItemType Directory -Force $p | Out-Null; Set-Content (Join-Path $p "ci-success.txt") $env:ARTIFACT_VERSION'
+        withCredentials([usernamePassword(credentialsId: "nexus-docker-credentials", usernameVariable: "NEXUS_USER", passwordVariable: "NEXUS_PASSWORD")]) {
+          powershell '''
+            try {
+              $env:NEXUS_PASSWORD | docker login $env:REGISTRY --username $env:NEXUS_USER --password-stdin | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "Nexus registry login failed" }
+              $versioned = "$env:REGISTRY/jenkins-cicdct-demo-$env:MICROSERVICE`:$env:ARTIFACT_VERSION"
+              $latest = "$env:REGISTRY/jenkins-cicdct-demo-$env:MICROSERVICE`:latest"
+              docker push $versioned
+              if ($LASTEXITCODE -ne 0) { throw "Versioned image push failed" }
+              docker push $latest
+              if ($LASTEXITCODE -ne 0) { throw "Latest image push failed" }
+            } finally {
+              docker logout $env:REGISTRY | Out-Null
+            }
+          '''
         }
       }
     }
-    stage("19 - Trigger Non-Production CD") {
+    stage("13 - Generate CI Summary") {
       steps {
         script {
-          if (currentBuild.currentResult != "SUCCESS") {
-            error("Non-production CD is gated because CI is ${currentBuild.currentResult}")
-          }
-          build job: "DEVSECOPS-CD-NONPROD", wait: false, parameters: [
-            string(name: "ARTIFACT_VERSION", value: env.ARTIFACT_VERSION),
-            string(name: "ENVIRONMENT", value: "DEV"),
-            string(name: "DEPLOYMENT_TARGET", value: "LOCAL_DOCKER"),
-            booleanParam(name: "ENABLE_ROLLBACK", value: true),
-            booleanParam(name: "RUN_CT_AFTER_DEPLOYMENT", value: true)
-          ]
+          writeFile file: "reports/ci-summary.txt", text: """Microservice: ${params.MICROSERVICE}
+Artifact: ${env.REGISTRY}/jenkins-cicdct-demo-${params.MICROSERVICE}:${env.ARTIFACT_VERSION}
+Latest tag: ${env.REGISTRY}/jenkins-cicdct-demo-${params.MICROSERVICE}:latest
+Git commit: ${env.GIT_COMMIT}
+Build number: ${env.BUILD_NUMBER}
+SonarQube project: jenkins-cicdct-demo
+"""
         }
       }
     }
   }
   post {
     always {
-      archiveArtifacts artifacts: "reports/*.xml", allowEmptyArchive: true
+      archiveArtifacts artifacts: "reports/**,artifact.env", allowEmptyArchive: true
     }
   }
 }
