@@ -125,7 +125,12 @@ pipeline {
           & ".venv-app/Scripts/python.exe" -m pip install -r app/requirements-dev.txt --disable-pip-version-check -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ".venv-app/Scripts/python.exe" -m pytest tests/test_api.py -q --junitxml=reports/unit.xml --cov=app --cov-report=xml:reports/coverage.xml --cov-report=html:reports/coverage-html
-          exit $LASTEXITCODE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $coverage = [xml](Get-Content -LiteralPath reports/coverage.xml -Raw)
+          foreach ($source in $coverage.SelectNodes("/coverage/sources/source")) {
+            $source.InnerText = "/usr/src/app"
+          }
+          $coverage.Save((Resolve-Path reports/coverage.xml).Path)
         '''
       }
     }
@@ -139,7 +144,7 @@ pipeline {
               -e "SONAR_TOKEN=$env:SONAR_TOKEN" `
               --volume "$($env:WORKSPACE):/usr/src" `
               --workdir /usr/src `
-              $scannerImage
+              $scannerImage -Dsonar.working.directory=/usr/src/.scannerwork
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             if (-not (Test-Path ".scannerwork/report-task.txt")) {
               throw "SonarScanner completed without a Compute Engine task report"
