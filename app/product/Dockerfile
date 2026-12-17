@@ -1,4 +1,10 @@
 FROM python:3.12-alpine
+COPY reports/windows-root-cas.pem /tmp/windows-root-cas.pem
+RUN cp /etc/ssl/certs/ca-certificates.crt /tmp/ca-certificates.crt \
+    && cat /tmp/windows-root-cas.pem >> /etc/ssl/certs/ca-certificates.crt \
+    && apk upgrade --no-cache sqlite-libs \
+    && mv /tmp/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt \
+    && rm /tmp/windows-root-cas.pem
 WORKDIR /app
 COPY app/requirements.txt /app/requirements.txt
 RUN addgroup -S app && adduser -S -G app -H app \

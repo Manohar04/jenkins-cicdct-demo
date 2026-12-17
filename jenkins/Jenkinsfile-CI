@@ -76,15 +76,7 @@ pipeline {
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $caBundle = Join-Path $env:TEMP "semgrep-ca-$PID.pem"
             try {
-              $certificates = @(Get-ChildItem Cert:\\CurrentUser\\Root,Cert:\\LocalMachine\\Root |
-                Group-Object Thumbprint | ForEach-Object { $_.Group[0] })
-              if (-not $certificates) { throw "No trusted Windows root certificates were found" }
-              $pem = foreach ($certificate in $certificates) {
-                "-----BEGIN CERTIFICATE-----"
-                [Convert]::ToBase64String($certificate.RawData, [Base64FormattingOptions]::InsertLineBreaks)
-                "-----END CERTIFICATE-----"
-              }
-              [System.IO.File]::WriteAllLines($caBundle, [string[]]$pem, [Text.Encoding]::ASCII)
+              & (Join-Path $env:WORKSPACE "scripts/export-windows-ca.ps1") -Path $caBundle
               $env:REQUESTS_CA_BUNDLE = $caBundle
               & ".venv-semgrep/Scripts/semgrep.exe" scan --config auto --json --output reports/semgrep.json --error app
               exit $LASTEXITCODE
@@ -201,15 +193,21 @@ pipeline {
     stage("10 - Build Selected Microservice") {
       steps {
         powershell '''
-          $env:APP_VERSION = $env:ARTIFACT_VERSION
-          docker compose build --pull $env:MICROSERVICE
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $source = "localhost:5000/jenkins-cicdct-demo-$env:MICROSERVICE`:$env:ARTIFACT_VERSION"
-          $target = "$env:REGISTRY/jenkins-cicdct-demo-$env:MICROSERVICE`:$env:ARTIFACT_VERSION"
-          docker image tag $source $target
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          docker image tag $target "$env:REGISTRY/jenkins-cicdct-demo-$env:MICROSERVICE`:latest"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $caBundle = Join-Path $env:WORKSPACE "reports/windows-root-cas.pem"
+          try {
+            & (Join-Path $env:WORKSPACE "scripts/export-windows-ca.ps1") -Path $caBundle
+            $env:APP_VERSION = $env:ARTIFACT_VERSION
+            docker compose build --pull $env:MICROSERVICE
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $source = "localhost:5000/jenkins-cicdct-demo-$env:MICROSERVICE`:$env:ARTIFACT_VERSION"
+            $target = "$env:REGISTRY/jenkins-cicdct-demo-$env:MICROSERVICE`:$env:ARTIFACT_VERSION"
+            docker image tag $source $target
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            docker image tag $target "$env:REGISTRY/jenkins-cicdct-demo-$env:MICROSERVICE`:latest"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            if (Test-Path -LiteralPath $caBundle) { Remove-Item -LiteralPath $caBundle -Force }
+          }
         '''
       }
     }
