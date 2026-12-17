@@ -165,8 +165,8 @@ pipeline {
             $taskUrlLine = Get-Content $taskFile | Where-Object { $_ -like "ceTaskUrl=*" } | Select-Object -First 1
             if (-not $taskUrlLine) { throw "SonarScanner report has no Compute Engine task URL" }
             $taskUrl = $taskUrlLine.Substring("ceTaskUrl=".Length)
-            $taskUrl = $taskUrl -replace '://host\.docker\.internal(?=[:/])', '://127.0.0.1'
-            $sonarHostUrl = $env:SONAR_HOST_URL -replace '://host\.docker\.internal(?=[:/])', '://127.0.0.1'
+            $taskUrl = $taskUrl.Replace("host.docker.internal", "127.0.0.1")
+            $sonarHostUrl = $env:SONAR_HOST_URL.Replace("host.docker.internal", "127.0.0.1")
             $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$($env:SONAR_TOKEN):"))
             $headers = @{ Authorization = "Basic $auth" }
             $task = $null
